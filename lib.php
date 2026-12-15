@@ -338,9 +338,13 @@ class cachestore_rediscluster extends cache_store implements cache_is_key_aware,
         $function = array_shift($args);
 
         // If this is a scan call, we need to pass an iterator by reference.
+        // Insert the iterator after the key, keeping all following arguments (pattern, count).
         if ($function == 'hscan' || $function == 'sscan' || $function == 'zscan') {
-            $args[2] = $args[1];
-            $args[1] = &$this->iterators[$args[0]];
+            $key = array_shift($args);
+            $rest = $args;
+            $args = [$key];
+            $args[] = &$this->iterators[$key];
+            array_push($args, ...$rest);
         }
 
         if ($this->retrylimit < 0) {
@@ -662,8 +666,24 @@ class cachestore_rediscluster extends cache_store implements cache_is_key_aware,
         return $result;
     }
 
-    public function iterator_value(string $hash) {
+    /**
+     * Get the scan cursor for a key.
+     *
+     * @param string $hash The key being scanned.
+     * @return int|null Null if no scan has started, 0 once the scan is complete.
+     */
+    public function iterator_value(string $hash): ?int {
         return $this->iterators[$hash] ?? null;
+    }
+
+    /**
+     * Set the scan cursor for a key, e.g. to restart a scan or resume one from a stored cursor.
+     *
+     * @param string $hash The key being scanned.
+     * @param int|null $value The cursor, or null to start a new scan.
+     */
+    public function set_iterator(string $hash, ?int $value): void {
+        $this->iterators[$hash] = $value;
     }
 
     /**
