@@ -662,6 +662,10 @@ class cachestore_rediscluster extends cache_store implements cache_is_key_aware,
         return $result;
     }
 
+    public function iterator_value(string $hash) {
+        return $this->iterators[$hash] ?? null;
+    }
+
     /**
      * Cleans up after an instance of the store.
      */

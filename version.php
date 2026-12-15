@@ -24,8 +24,8 @@
 
 defined('MOODLE_INTERNAL') || die();
 
-$plugin->version    = 2025052900;
+$plugin->version    = 2026042300;
 $plugin->requires   = 2024100100;
 $plugin->maturity   = MATURITY_STABLE;
 $plugin->component  = 'cachestore_rediscluster';
-$plugin->release    = '4.5.0';
+$plugin->release    = '4.5.1';
