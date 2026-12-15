@@ -148,6 +148,12 @@ class session extends handler implements SessionHandlerInterface {
     /** @var int $gcbatchsize The number of redis keys that will be processed each time the garbage collector is executed. */
     protected int $gcbatchsize = 100;
 
+    /** @var int $gcguestscancount The COUNT hint passed to HSCAN when cleaning up guest session tracking. */
+    protected int $gcguestscancount = 1000;
+
+    /** @var int $gcguestlimit The most guest session tracking entries checked in a single gc run. */
+    protected int $gcguestlimit = 5000;
+
     /** @var int $firstaccesstimeout The initial timeout (seconds) for the first browser access without login. */
     protected int $firstaccesstimeout = 180;
 
@@ -536,26 +542,42 @@ class session extends handler implements SessionHandlerInterface {
         // themselves have expired) since the key gets a new expiry everytime a
         // new session is added. This cleanup looks for any sessions that no
         // longer exists and removes them from the tracking list.
-        $calls = 0;
+        //
+        // Work is capped per run. When the cap is hit, the scan cursor is stored so the next run
+        // resumes from there instead of rescanning the same entries; otherwise a site with more
+        // live guest sessions than the cap would never get past the start of the hash.
         $guesthashkey = $this->userkeyprefix . $CFG->siteguest;
-        while ($this->connection->iterator_value($guesthashkey) !== 0) {
-            $pairs = $this->connection->command('hscan', $guesthashkey, null, 1000);
-
-            if (!is_array($pairs)) {
-                continue;
-            }
-            // We will have a list of session IDs here. Look for missing sessions we can remove.
-            foreach (array_keys($pairs) as $sid) {
-                if (!$this->session_exists($sid)) {
-                    $this->connection->command('hdel', $guesthashkey, $sid);
+        $cursorkey = $guesthashkey . '_gccursor';
+        $checked = 0;
+        try {
+            $cursor = $this->connection->command('get', $cursorkey);
+            $this->connection->set_iterator($guesthashkey, empty($cursor) ? null : (int) $cursor);
+            do {
+                $pairs = $this->connection->command('hscan', $guesthashkey, null, $this->gcguestscancount);
+                if (is_array($pairs) && !empty($pairs)) {
+                    // Query redis directly rather than via session_exists(), which reports
+                    // false on a redis error and would drop entries for live sessions.
+                    $missing = [];
+                    foreach (array_keys($pairs) as $sid) {
+                        if (!$this->connection->command('exists', $this->sessionkeyprefix . $sid)) {
+                            $missing[] = $sid;
+                        }
+                    }
+                    if (!empty($missing)) {
+                        $this->connection->command('hdel', $guesthashkey, ...$missing);
+                    }
+                    $checked += count($pairs);
                 }
-                $calls++;
-            }
+                $cursor = $this->connection->iterator_value($guesthashkey);
+            } while ($cursor !== 0 && $checked < $this->gcguestlimit);
 
-            // Circuit-breaker. Avoid doing too much work per-run.
-            if ($calls > 5000) {
-                break;
+            if ($cursor === 0) {
+                $this->connection->command('unlink', $cursorkey);
+            } else {
+                $this->connection->command('setex', $cursorkey, DAYSECS, $cursor);
             }
+        } catch (\RedisException $e) {
+            debugging('Failed cleaning up guest session tracking: ' . $e->getMessage(), DEBUG_DEVELOPER);
         }
         return 0;
     }
