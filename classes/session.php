@@ -527,6 +527,36 @@ class session extends handler implements SessionHandlerInterface {
     // phpcs:disable moodle.NamingConventions.ValidVariableName.VariableNameUnderscore
     #[\Override]
     public function gc(int $max_lifetime = 0): int|false {
+        global $CFG;
+
+        $this->init_redis_if_required();
+
+        // This cleanup clears session tracking for the guest user. The list of sessions
+        // the guest user has might grow infinitely (even if the sessions
+        // themselves have expired) since the key gets a new expiry everytime a
+        // new session is added. This cleanup looks for any sessions that no
+        // longer exists and removes them from the tracking list.
+        $calls = 0;
+        $guesthashkey = $this->userkeyprefix . $CFG->siteguest;
+        while ($this->connection->iterator_value($guesthashkey) !== 0) {
+            $pairs = $this->connection->command('hscan', $guesthashkey, null, 1000);
+
+            if (!is_array($pairs)) {
+                continue;
+            }
+            // We will have a list of session IDs here. Look for missing sessions we can remove.
+            foreach (array_keys($pairs) as $sid) {
+                if (!$this->session_exists($sid)) {
+                    $this->connection->command('hdel', $guesthashkey, $sid);
+                }
+                $calls++;
+            }
+
+            // Circuit-breaker. Avoid doing too much work per-run.
+            if ($calls > 5000) {
+                break;
+            }
+        }
         return 0;
     }
     // phpcs:enable
